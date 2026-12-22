@@ -19,13 +19,19 @@ class ConcurrencyTest < Quickdraw::Test
 	end
 
 	test "a thread that fails while a property runs fails the test, not one of its cases" do
+		running = Thread::Queue.new
 		started = Thread::Queue.new
 
 		assert_test(passes: 1, failures: 5) do
 			failing = Thread.new do
+				running << true
 				started.pop
 				5.times { assert false }
 			end
+
+			# JRuby copies fiber storage as a thread starts running, rather than in
+			# Thread.new, so one that starts late would inherit the first case.
+			running.pop
 
 			check(integer(0..10)) do |n|
 				started << true
