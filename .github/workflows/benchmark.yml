@@ -1,0 +1,33 @@
+name: Benchmark
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    env:
+      BUNDLE_GEMFILE: ${{ github.workspace }}/benchmark/Gemfile
+    steps:
+      - uses: actions/checkout@v3
+      # What the pull request would change, or the commit before a push.
+      - uses: actions/checkout@v3
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.event.before }}
+          path: tmp/base
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.4'
+          bundler-cache: true
+      # Runners are noisy, so only a large slowdown fails.
+      - name: Benchmark
+        run: |
+          set -o pipefail
+          bundle exec ruby benchmark/run.rb --base tmp/base --limit 1.25 | tee -a "$GITHUB_STEP_SUMMARY"
