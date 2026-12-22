@@ -23,9 +23,10 @@ module WorkerProcess
 			end
 		end
 
-		# Has the worker run the tests at `indices` as one batch.
-		def start(name, indices)
-			@channel.write([:run, @paths.fetch(name), indices, {}])
+		# Has the worker run the tests at `indices` as one batch, for up to
+		# `budget` nanoseconds, if given.
+		def start(name, indices, budget: nil)
+			@channel.write([:run, @paths.fetch(name), indices, {}, *budget])
 		end
 
 		# The next message the worker sends, or nil once it has exited.
@@ -34,8 +35,8 @@ module WorkerProcess
 		# Runs the tests at `indices` as one batch. Returns every message the
 		# worker sent until it was ready for another, or until it exited, which
 		# a last nil shows.
-		def run(name, indices)
-			start(name, indices)
+		def run(name, indices, budget: nil)
+			start(name, indices, budget:)
 			messages = []
 
 			loop do

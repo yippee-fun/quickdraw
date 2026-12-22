@@ -3,17 +3,19 @@
 # Schedules tests across workers and feeds their results to a reporter. Never
 # loads user code.
 #
-# Workers load files lazily. Batches from a file start at one test and double
-# while the file's tests stay under the batch budget, so a slow file never
-# hands all of its tests to one worker. Once every file is loaded, idle workers
-# steal from the file with the most estimated time left, loading it themselves
-# when that's worth more than the cost of loading.
+# Workers load files lazily. A file's first batch is a guess, from history or
+# the run's other files, and batches double while its tests stay under the
+# batch budget. A worker gives back what it hasn't started once the budget is
+# spent, so a slow file never leaves all of its tests to one worker. Once every
+# file is loaded, idle workers steal from the file with the most estimated time
+# left, loading it themselves when that's worth more than the cost of loading.
 class Quickdraw::Coordinator
 	autoload :Retries, "quickdraw/coordinator/retries"
 	autoload :Scheduler, "quickdraw/coordinator/scheduler"
 	autoload :Flakes, "quickdraw/coordinator/flakes"
 
 	BATCH_BUDGET = 0.02
+	BATCH_NANOSECONDS = (BATCH_BUDGET * 1_000_000_000).to_i
 
 	# Channels kept for replacing workers that crash.
 	SPARE_CHANNELS = 4
@@ -43,7 +45,8 @@ class Quickdraw::Coordinator
 		# `keys` are the tests' history keys, or nil without history. `indices` are
 		# the tests to run. `prior_average` is the average test duration from
 		# history, used until this run has its own measurements, and `expected`
-		# each test's own, or nil where history has none.
+		# each test's own, or nil where history has none. `run_average` is this
+		# run's average test so far, or nil, for a file history doesn't know.
 		#
 		# Tests run in a random order, except that slow ones (see #slow?) go first,
 		# slowest first, so the longest work doesn't start last and leave other
@@ -53,7 +56,7 @@ class Quickdraw::Coordinator
 		#
 		# An after_tests test waits until the tests it follows have their final
 		# results (see BasicTest.after_tests), so `indices` must include them.
-		def initialize(path:, display_path:, group:, variant:, tests:, keys:, indices:, load_duration:, prior_average:, random:, expected: nil)
+		def initialize(path:, display_path:, group:, variant:, tests:, keys:, indices:, load_duration:, prior_average:, random:, expected: nil, run_average: nil)
 			@path = path
 			@display_path = display_path
 			@group = group
@@ -74,14 +77,19 @@ class Quickdraw::Coordinator
 			@gathered_by = {}
 			# What each after_tests test whose tests passed is given.
 			@gathered = {}
-			@pending = (indices - @waiting).shuffle(random:).each_with_index.sort_by do |index, position|
-				[slow?(index) ? -Math.log2(@expected[index] / BATCH_BUDGET).floor - 1 : 0, position]
-			end.map(&:first)
+			@pending = (indices - @waiting).shuffle(random:)
+			slow, quick = @pending.partition { |index| slow?(index) }
 
-			# With history, the first batch can fill the budget, up to a quarter of the
-			# file in case its tests have got slower since.
-			@batch_size = if prior_average
-				(BATCH_BUDGET / [prior_average, 1e-9].max).floor.clamp(1, [@pending.size / 4, 1].max)
+			if slow.any?
+				@pending = slow.each_with_index.sort_by { |index, position| [-Math.log2(@expected[index] / BATCH_BUDGET).floor, position] }.map(&:first).concat(quick)
+			end
+
+			# The first batch can fill the budget, going by history, or else by the
+			# run's other files, up to a quarter of the file in case its tests are
+			# slower. A worker gives back what it doesn't get to (see #give_back).
+			@run_average = run_average
+			@batch_size = if (average = prior_average || run_average)
+				(BATCH_BUDGET / [average, 1e-9].max).floor.clamp(1, [@pending.size / 4, 1].max)
 			else
 				1
 			end
@@ -154,11 +162,17 @@ class Quickdraw::Coordinator
 			# Alone, so other workers can take the slow tests after it.
 			return @pending.shift(1) if @crashes.any? || slow?(@pending.first)
 
-			average = average_duration
+			average = average_duration || @run_average
 			size = average ? [@batch_size, (BATCH_BUDGET / [average, 1e-9].max).floor].min : 1
 			size = size.clamp(1, @pending.size)
 			@batch_size = size * 2
 			@pending.shift(size)
+		end
+
+		# The tests of a batch that a worker didn't start, since those before
+		# them took the batch's budget, for any worker to run.
+		def give_back(indices)
+			@pending.unshift(*indices)
 		end
 
 		def record(duration)
@@ -472,6 +486,11 @@ class Quickdraw::Coordinator
 		@abandoned = []
 		@abandoned_output_paths = []
 		@selected = 0
+		# Results to report once idle workers have tests to run (see #record).
+		@unreported = []
+		# For estimating the tests of files history doesn't know.
+		@tests_run = 0
+		@tests_time = 0.0
 		@selection = selection
 		@reporter = reporter
 		@history_path = history_path
@@ -621,9 +640,14 @@ class Quickdraw::Coordinator
 				checked_at = now
 			end
 
+			# Workers waiting for tests get them before what others sent is
+			# reported, since reporting takes longer than choosing them.
 			dispatch
+			dispatch if report_waiting
 			add_workers if @elastic&.due?
 		end
+
+		report_waiting
 
 		# The loader for tests in no group passes them to config's on_flaky
 		# callbacks before it exits. Not in watch mode, whose loaders stay booted.
@@ -1306,7 +1330,7 @@ class Quickdraw::Coordinator
 		# However the worker sent them (see Worker#call), results are recorded
 		# one way. Before the other messages, since most messages are results.
 		if message in [:result | :integers, *]
-			Quickdraw::Worker.each_result(message) { |index, result| record(worker, index, result) }
+			Quickdraw::Worker.each_result(message, seconds: true) { |index, result| record(worker, index, result) }
 			return
 		end
 
@@ -1335,6 +1359,10 @@ class Quickdraw::Coordinator
 			idle(worker)
 		in [:started]
 			worker.started = true
+		in [:unstarted, indices]
+			file, = worker.batch
+			worker.batch = nil
+			file.give_back(indices)
 		in [:loaded, path, tests, load_duration]
 			loaded(worker, path, tests, load_duration)
 		in [:load_failed, path, error]
@@ -1402,6 +1430,7 @@ class Quickdraw::Coordinator
 				indices:,
 				load_duration:,
 				prior_average: (known.sum / known.size if known.any?),
+				run_average: (@tests_time / @tests_run if @tests_run > 0),
 				expected:,
 				random: Random.new(Quickdraw.stable_hash("#{@seed}:#{display_path}")),
 			)
@@ -1416,6 +1445,8 @@ class Quickdraw::Coordinator
 	# among them follows, since it runs with every one of them or not at all
 	# (see BasicTest.after_tests). Not one that follows a test --exclude leaves out.
 	private def with_followed(tests, indices)
+		return indices if indices.none? { |index| tests[index]["follows"] }
+
 		indices.flat_map do |index|
 			case tests[index]["follows"]
 			in nil then [index]
@@ -1431,7 +1462,6 @@ class Quickdraw::Coordinator
 		raise "Expected a result for test #{expected} but got #{index}." unless expected == index
 
 		worker.batch = nil if indices.empty?
-		to_seconds(result)
 
 		if (attempt = worker.retrying)
 			worker.retrying = nil
@@ -1443,6 +1473,8 @@ class Quickdraw::Coordinator
 		end
 
 		file.record(result["duration"])
+		@tests_run += 1
+		@tests_time += result["duration"]
 
 		# A crash that none of the tests it could have been repeats still fails the run.
 		file.cleared(index) do |output|
@@ -1456,7 +1488,20 @@ class Quickdraw::Coordinator
 		# Failures are retried, first in the same worker, then in fresh ones.
 		return if @retries.enabled? && failed?(result) && @retries.hold(worker, file:, index:, result:, placement:, group: file.group)
 
-		report(file, index, result, placement)
+		# With --fail-fast, whether to start more tests depends on it.
+		return report(file, index, result, placement) if @fail_fast
+
+		@unreported << [file, index, result, placement]
+	end
+
+	# Reports the results #record left, in the order they came. Returns
+	# whether there were any.
+	private def report_waiting
+		return false if @unreported.empty?
+
+		@unreported.each { |file, index, result, placement| report(file, index, result, placement) }
+		@unreported.clear
+		true
 	end
 
 	private def failed?(result)
@@ -1469,6 +1514,7 @@ class Quickdraw::Coordinator
 	end
 
 	private def report_retry(attempt, result)
+		report_waiting
 		report(attempt.file, attempt.index, result, attempt.placement)
 	end
 
@@ -1481,16 +1527,6 @@ class Quickdraw::Coordinator
 	# Where a test ran, for history: [process, slot, sequence].
 	private def placement(worker)
 		[worker.process, worker.slot, worker.next_sequence]
-	end
-
-	ALLOCATIONS = Quickdraw::STATS.index("allocations")
-
-	# Workers send nanosecond integers, which are much cheaper to send than floats.
-	# In place, since it's for every result.
-	private def to_seconds(result)
-		result["duration"] /= 1e9
-		stats = result["stats"]
-		stats.each_index { |index| stats[index] /= 1e9 unless index == ALLOCATIONS }
 	end
 
 	private def report(file, index, result, (process, slot, sequence))
@@ -1518,6 +1554,7 @@ class Quickdraw::Coordinator
 	end
 
 	private def crashed(worker)
+		report_waiting
 		@debug_queue.delete(worker)
 		if @debugger.equal?(worker)
 			system("stty", @terminal_settings, in: $stdin) if @terminal_settings
@@ -1625,7 +1662,8 @@ class Quickdraw::Coordinator
 			end
 		end
 
-		return unless all_idle && @workers.each_value.all?(&:idle)
+		# Reporting what's waiting can let after_tests tests run.
+		return unless all_idle && @unreported.empty? && @workers.each_value.all?(&:idle)
 
 		# Not done until they exit, after sending their coverage.
 		@timeline&.stopped
@@ -1779,7 +1817,7 @@ class Quickdraw::Coordinator
 		busy(worker)
 		worker.fresh = false
 		@timeline&.running(worker, file, indices)
-		crashed(worker) unless worker.channel.write([:run, file.path, indices, file.gathered_for(indices)])
+		crashed(worker) unless worker.channel.write([:run, file.path, indices, file.gathered_for(indices), BATCH_NANOSECONDS])
 	end
 
 	# The worker has loaded the file for its retry, and nothing else.

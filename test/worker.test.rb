@@ -125,6 +125,27 @@ class WorkerTest < Quickdraw::Test
 		assert_equal results.fetch(8)["skipped"], { "pending" => true, "reason" => nil }
 	end
 
+	test "gives back the tests it hasn't started once a batch's budget is spent, after the results that were waiting" do
+		worker = start_worker({ "a.test.rb" => <<~RUBY })
+			class Slow < Quickdraw::Test
+				test("passes") { assert true }
+				test("is slow") { sleep 0.05; assert true }
+				test("passes later") { assert true }
+				test("passes last") { assert true }
+			end
+		RUBY
+
+		worker.load("a.test.rb")
+		messages = worker.run("a.test.rb", [0, 1, 3, 2], budget: 40_000_000)
+
+		assert_equal messages.map(&:first), [:started, :integers, :unstarted]
+		assert_equal each_result(messages).map(&:first), [0, 1]
+		assert_equal messages.last, [:unstarted, [3, 2]]
+
+		# A slow test that's last leaves nothing to give back.
+		assert_equal worker.run("a.test.rb", [0, 1], budget: 40_000_000).map(&:first), [:started, :integers]
+	end
+
 	test "sends a slow test's result as it finishes, with those waiting", timeout: 20 do
 		worker = start_worker({ "a.test.rb" => <<~RUBY }, unsent_time: Quickdraw::Worker::UNSENT_TIME)
 			class Slow < Quickdraw::Test
