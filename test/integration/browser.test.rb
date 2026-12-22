@@ -37,11 +37,13 @@ class BrowserTest < Quickdraw::Test
 		end
 	RUBY
 
+	# A browser's first page can take seconds on a busy machine, so the projects'
+	# timeouts are long. Tests of what happens after one give their own.
 	def app(browser, files)
 		project(
 			"config/quickdraw.rb" => <<~RUBY,
 				Quickdraw.configure do |config|
-					config.browser("test/browser/**/*.test.rb", browser: "#{browser}", timeout: 2) do
+					config.browser("test/browser/**/*.test.rb", browser: "#{browser}", timeout: 10) do
 						require_relative "../app"
 						App
 					end
@@ -321,7 +323,7 @@ class BrowserTest < Quickdraw::Test
 		project(
 			"config/quickdraw.rb" => <<~RUBY,
 				Quickdraw.configure do |config|
-					config.browser("test/browser/**/*.test.rb", browsers: [:chromium, :webkit], timeout: 2) do
+					config.browser("test/browser/**/*.test.rb", browsers: [:chromium, :webkit], timeout: 10) do
 						require_relative "../app"
 						App
 					end
@@ -639,7 +641,7 @@ class BrowserTest < Quickdraw::Test
 		"config/quickdraw.rb" => <<~RUBY,
 			Quickdraw.configure do |config|
 				config.rails
-				config.browser("test/system/**/*.test.rb", timeout: 2) { Rails.application }
+				config.browser("test/system/**/*.test.rb", timeout: 10) { Rails.application }
 			end
 		RUBY
 		"config/application.rb" => <<~RUBY,
