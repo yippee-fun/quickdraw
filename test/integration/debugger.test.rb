@@ -47,7 +47,7 @@ class DebuggerTest < Quickdraw::Test
 		cursor_queries = 0
 		seen = 0
 
-		project.run(*arguments, env: { "IRBRC" => File.join(project.directory, ".irbrc"), "IRB_USE_AUTOCOMPLETE" => "false" }, tty: [40, 120], timeout: 30) do |output, keyboard|
+		project.run(*arguments, env: { "IRBRC" => File.join(project.directory, ".irbrc"), "IRB_USE_AUTOCOMPLETE" => "false" }, tty: [40, 120], timeout: 30) do |output, keyboard, interrupt|
 			# Answered, as a terminal would, with where the cursor is.
 			queries = output.scan("\e[6n").size
 			keyboard.write("\e[1;1R" * (queries - cursor_queries))
@@ -71,14 +71,23 @@ class DebuggerTest < Quickdraw::Test
 				# How the terminal shows what was typed, which may be highlighted or
 				# followed by a hint.
 				echo = (typed == "\x03") ? "^C" : typed
-				match = Regexp.new("#{echo.chars.map { |char| Regexp.escape(char) }.join(STYLE)}[^\r]*\r").match(output, from) or next
+				match = Regexp.new("#{echo.chars.map { |char| Regexp.escape(char) }.join(STYLE)}[^\r\n]*[\r\n]").match(output, from) or next
 				from = match.end(0)
 				typed = nil
 			end
 
 			if lines.any? && output.index(debugger[:prompt], from)
 				typed = lines.shift
-				keyboard.write((typed == "\x03") ? typed : "#{typed}\n")
+
+				if typed != "\x03"
+					keyboard.write("#{typed}\n")
+				elsif RUBY_ENGINE == "truffleruby"
+					# Its IO#raw ignores `intr: true`, which irb reads with, so Ctrl-C
+					# typed there sends no signal, even without Quickdraw.
+					interrupt.call
+				else
+					keyboard.write(typed)
+				end
 			elsif sessions == 2 && lines.empty? && output.index("Watching", from)
 				keyboard.write("q")
 				sessions += 1
