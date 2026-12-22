@@ -78,6 +78,7 @@ class Quickdraw::Reporters::Agent
 			@io.puts "Stopped after the first problem (--fail-fast)."
 		end
 		@io.puts "No tests matched the given lines, --name or --exclude." if outcome.nothing_matched
+		@io.puts "Reused #{reused(outcome)}." if outcome.reused > 0
 		@io.puts "Left out #{left_out(outcome)}." if outcome.browser_files_left_out > 0
 
 		counts = [

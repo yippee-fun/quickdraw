@@ -25,13 +25,17 @@ class Quickdraw::HistoryProcess
 		def initialize
 			@files = []
 			@records = []
+			# { keys:, together: } by path, for Reuse::Recorder.
+			@tests = {}
 		end
 
 		def to_a = @records
+		attr_reader :tests
 
 		def receive(message)
 			case message
-			in [:file, path, keys, lines, undescribed]
+			in [:file, path, keys, lines, undescribed, together]
+				@tests[path] = { keys:, together: }
 				@files << [path, keys, lines, undescribed.to_h { |index| [index, true] }]
 			in [:passed, packed]
 				packed.unpack(PASSED).each_slice(PASSED_SIZE) do |file, index, assertions, worker, slot, sequence, duration, *stats|
@@ -64,9 +68,13 @@ class Quickdraw::HistoryProcess
 	end
 
 	# Without fork, it records in this process when the run ends, where tests
-	# already share a process with the coordinator anyway.
-	def initialize(path)
+	# already share a process with the coordinator anyway. With `reuse`, it also
+	# keeps what each test used, for later runs to choose tests by (see Reuse):
+	# { snapshot: } has the project before the run, or nil to take it now.
+	def initialize(path, reuse: nil)
 		@path = path
+		@reuse = reuse
+		started_at = Process.clock_gettime(Process::CLOCK_REALTIME, :nanosecond)
 		@files = {}.compare_by_identity
 		@passed = []
 		@others = []
@@ -94,7 +102,7 @@ class Quickdraw::HistoryProcess
 			$stdout.reopen(File::NULL)
 			@detached = stderr_piped_or_closed?
 			$stderr.reopen(File::NULL) if @detached
-			serve(history_channel, path)
+			serve(history_channel, path, started_at)
 		rescue Exception => error
 			raise unless @detached
 
@@ -142,18 +150,25 @@ class Quickdraw::HistoryProcess
 		send_results if (@waiting += 1) >= BATCH
 	end
 
+	# What a worker's tests used (see Footprint#take_entries), in the test file at `path`.
+	def add_footprints(worker, path, files, entries)
+		queue([:footprints, worker, path, files, entries]) if @unsent
+	end
+
 	# Asks for the run (see History#record_run, but for its records) and the
 	# coverage map, if any, to be recorded. Returns once the process holds the
 	# history's write lock, then it writes and exits by itself, so the run can
 	# end without waiting. Raises History::Error if it had failed by then.
-	def save(run, coverage_map)
+	# `left_out` are the browser test files the run left out, and unless
+	# `reusable`, config said not to reuse results.
+	def save(run, coverage_map, left_out: [], reusable: true)
 		return false unless @unsent
 
 		queue_results
 		return record(Quickdraw::History.new(@path, wait: false), Quickdraw::History.lock_for_writing(@path), run.merge(records: @records.to_a), coverage_map) unless @channel
 
 		@channel.writer.write(@unsent) unless @unsent.empty?
-		return false unless @channel.write([:save, run, coverage_map])
+		return false unless @channel.write([:save, run, coverage_map, left_out, reusable])
 
 		case @channel.read
 		in [:failed, message] then raise Quickdraw::History::Error, message
@@ -181,7 +196,7 @@ class Quickdraw::HistoryProcess
 			test["line"]
 		end
 
-		queue([:file, file.display_path, file.keys, lines, undescribed])
+		queue([:file, file.display_path, file.keys, lines, undescribed, file.tests.any? { |test| test["follows"] }])
 		@files[file] = @files.size
 	end
 
@@ -217,18 +232,22 @@ class Quickdraw::HistoryProcess
 	# aren't its own.
 	# Opening the history snapshots the code being run, so it's opened as the
 	# run starts.
-	private def serve(channel, path)
+	private def serve(channel, path, started_at)
 		opening = Thread.new do
 			Quickdraw::History.new(path, wait: false)
 		rescue Quickdraw::History::Error => error
 			error
 		end
 
+		# As the run starts, so it's the project before any test changed it.
+		recorder = Quickdraw::Reuse::Recorder.new(path, @reuse[:snapshot], started_at) if @reuse
 		records = Records.new
 
 		loop do
 			case channel.read
-			in [:save, run, coverage_map]
+			in [:footprints, *footprints]
+				recorder.add(*footprints)
+			in [:save, run, coverage_map, left_out, reusable]
 				# What has already failed goes to the run to say, since this
 				# process's stderr may go nowhere.
 				begin
@@ -241,7 +260,9 @@ class Quickdraw::HistoryProcess
 				end
 
 				channel.write(:locked)
-				record(opening.value, lock, run.merge(records: records.to_a), coverage_map)
+				record(opening.value, lock, run.merge(records: records.to_a), coverage_map) do
+					record_reuse(recorder, records, left_out, reusable)
+				end
 				break
 			in nil
 				break
@@ -251,6 +272,15 @@ class Quickdraw::HistoryProcess
 		end
 
 		exit!(0)
+	end
+
+	private def record_reuse(recorder, records, left_out, reusable)
+		return Quickdraw::Reuse.forget(@path) unless reusable
+
+		passed, rest = records.to_a.partition { |record| record.status == "passed" }
+		return Quickdraw::Reuse.drop(@path, rest.map(&:key)) unless recorder
+
+		recorder.save(files: records.tests, ran: records.to_a.to_h { |record| [record.key, true] }, passed: passed.to_h { |record| [record.key, true] }, left_out:)
 	end
 
 	# Closed, it has nowhere to warn either, and its descriptor would go to
@@ -278,6 +308,7 @@ class Quickdraw::HistoryProcess
 		history.record_run(**run)
 		history.record_coverage_map(coverage_map) if coverage_map
 		history.save_plan(run[:selection])
+		yield if block_given?
 		history.close
 	rescue Quickdraw::History::Error, SystemCallError => error
 		failed(error.message)

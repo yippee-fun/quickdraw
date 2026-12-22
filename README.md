@@ -149,7 +149,8 @@ ParserTest › parses anything  test/parser.test.rb:3
 ## Running tests
 
 ```sh
-qd                         # every **/*.test.rb file, except browser tests
+qd                         # every **/*.test.rb file, except browser tests, leaving out those an edit can't have affected
+qd --no-reuse              # those too
 qd all                     # every test, browser tests too
 qd browser                 # only browser tests
 qd test/models             # a directory
@@ -173,6 +174,7 @@ task default: :test
 
 - **Workers:** Quickdraw chooses the number of workers from previous runs, exploring until it finds the fastest. Pass `-p N` to choose, `--max` for every core, or `--efficiency` for an Apple silicon Mac's efficiency cores. `--elastic` adds workers during a run while its tests mostly wait (on IO, the network or `sleep`) and the CPU is idle, which speeds up the first run of tests like that, before there's history to go on. It never adds workers to tests that keep the CPU busy, or when memory is short. Whatever the count, a run starts no more workers than it has files, until a file has enough tests waiting for more to share.
 - **Ruby:** once there are previous runs to go on, workers expected to spend two seconds or more each running tests run them with YJIT, which shorter runs don't repay compiling for. `--yjit` does so whatever the run, and `--no-yjit` never. Starting Ruby itself with YJIT (`RUBYOPT=--yjit`) makes every run pay for compiling, however short.
+- **Reusing results:** a plain `qd` leaves out tests that passed and use nothing that's changed since (see Running only what changed).
 - **Order:** tests run in a random order. The seed is printed after each run, and `--seed N` repeats it.
 - **Stopping:** `--fail-fast` stops starting tests after the first problem. Ctrl-C stops the run, lets running tests clean up, and reports what finished.
 - **Watch mode:** a changed test file, browser tests' included, reruns on its own, and a changed source file reruns its tests. Keys rerun everything, run only failures, or filter by path or name. Config stays booted between runs, so only the first waits for it (a Rails app's rerun takes about 100ms rather than 600ms). It boots again when `config/`, the Gemfile or a file it loaded changes, or a file is added to or deleted from an autoloaded directory. File events come from FSEvents on macOS and inotify on Linux, without a gem. Elsewhere it polls every 0.5s, as it does with `QUICKDRAW_POLL=1`, for file systems that don't send events, such as some Docker volumes.
@@ -280,6 +282,30 @@ Leaks are listed as warnings after the run. `--leaks fail` makes them errors, an
 Assertions made in threads, fibers, enumerators and fiber schedulers (such as Async's) count towards the test that made them, and their failures fail it, with the line they were made on. A property's cases only take assertions from their own fibers and the threads they start, so another thread can't fail a case and make up a counterexample. Counters (see Rails) from threads a test started count towards it, even if they run on after it.
 
 A Ractor can't use the test's assertions, since the test isn't shareable, so return what it computes and assert on that. Quickdraw's constants are shareable, apart from `Quickdraw::Config`. Ruby's coverage only sees the main Ractor, so code that runs only in a Ractor counts as not run, both for `--coverage` and for choosing which tests run a mutant. What a Ractor writes to `$stdout` isn't captured, as it's buffered apart from the test's; `$stderr` is.
+
+## Running only what changed
+
+`qd` records what each test uses as it runs: your methods and blocks it calls, the files it reads and the environment variables it looks up. The next `qd` runs only the tests that failed, are new, or use something that has changed, and says how many it left out:
+
+```
+Reused  3,987 passing tests that nothing changed for · qd --no-reuse runs them too
+```
+
+- **An edit inside a method** runs the tests that called the method. One anywhere else in a Ruby file, such as a constant or a method's parameters, runs every test that ran after the file was loaded. Comments, blank lines and documents such as the README run nothing.
+- **An edit to a test file** runs that file.
+- **An edit to any other file** runs the tests that read it, or every test if none was seen to.
+- **Adding, deleting or renaming a file** other than a test, or changing the Gemfile, its lockfile, Ruby or Quickdraw, runs every test.
+- **What config and files use as they load** is shared by every test after it in that worker. So is a file or variable a gem reads, such as a translation, since it may keep it. A method that keeps what it works out, as `@settings ||= load` does, passes what that used on to each test that calls it.
+- **A test that starts another program or a Ractor** could use any file, so it runs whenever anything changes.
+
+It can't see everything. Pass `--no-reuse` when a test depends on:
+
+- the time, the network, or a database or service that something else changed;
+- a file outside the project that isn't Ruby, or one git ignores in `tmp/`, `log/` or `coverage/`;
+- a file read by a C extension itself, rather than with Ruby's `File` or `IO`;
+- something an earlier test left behind in a way other than those above, such as a global a gem set from one of your methods.
+
+`--no-reuse` still records what the tests use. Naming tests by file, line, name or `--failed`, or passing `--seed`, runs them whatever has changed. Nothing is left out on CI, unless you pass `--reuse`, or in watch mode, with `--coverage` or `--profile`, without history, outside a git repository, or on Rubies other than CRuby. Tests in browser groups always run when asked for. `config.reuse = false` turns it off for a project. What's recorded is in `.quickdraw/reuse`, which holds digests of files and variables, not their contents.
 
 ## History, flaky tests and order bugs
 
@@ -457,6 +483,7 @@ Quickdraw.configure do |config|
   config.elastic = true         # --elastic
   config.yjit = false           # --no-yjit
   config.processes = 4          # -p 4
+  config.reuse = false          # run every test, and record nothing (see Running only what changed)
 end
 ```
 

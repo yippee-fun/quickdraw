@@ -25,6 +25,7 @@ More recently:
 - Running and reporting each test costs less: 20,000 trivial tests on four workers take about a fifth less time.
 - While there are more files to load than workers, a file's quick tests run in fewer batches, so a run of many files takes about a tenth less time.
 - Quickdraw keeps its own code compiled in `~/.cache/quickdraw` (or `$XDG_CACHE_HOME`), so runs start about 25ms sooner. Not on CI, or with Rubies other than CRuby.
+- `qd` runs only the tests an edit could affect. It records the methods, files and environment variables each test uses, and leaves out those that passed and use nothing that's changed, saying how many. `--no-reuse` runs them all, as CI always does, and `config.reuse = false` turns it off. JSON's `finish` event has the count as `reused`.
 
 ## [0.1.0] - 2023-02-19
 

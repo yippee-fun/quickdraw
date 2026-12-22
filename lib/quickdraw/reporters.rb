@@ -179,6 +179,11 @@ module Quickdraw::Reporters
 			"#{pluralize(outcome.browser_files_left_out, 'browser test file')} · #{Quickdraw::Reporters.command} all runs them too"
 		end
 
+		# The tests a plain run didn't run again (see Reuse), after "Reused".
+		private def reused(outcome)
+			"#{delimit(outcome.reused)} passing #{(outcome.reused == 1) ? 'test' : 'tests'} that nothing changed for · #{Quickdraw::Reporters.command} --no-reuse runs #{(outcome.reused == 1) ? 'it' : 'them'} too"
+		end
+
 		# Every line, including those after a lone carriage return, which a CI log
 		# shows as a new line, so nested output can't pass for the run's own.
 		private def indent(text, spaces)

@@ -444,6 +444,10 @@ class Quickdraw::Coordinator
 	# them out unless `named_files` (expanded paths) has them, `variants` were
 	# asked for, or config's by_default includes them.
 	#
+	# With `reuse`, it records what each test uses (see Reuse), and leaves out
+	# the tests with `keys`, in { keys:, tests:, left_out:, snapshot: } from
+	# Reuse::Selection#call, or {} to run every test.
+	#
 	# Run settings config can set too (`capture`, `leaks`, `retries`,
 	# `allow_flaky`, `quarantine`, `flakes_path`, `elastic`, `yjit`
 	# and `processes`) are nil unless the command line gave them, and config's
@@ -452,13 +456,16 @@ class Quickdraw::Coordinator
 		files:, processes:, max_processes:, seed:, reporter:,
 		filter: Quickdraw::Filter.new, fail_fast: false, test_output_to_stderr: false, selection: "", repeatable: true, history_path: nil, only_keys: nil, whole_files: {}, profile: false, coverage: false,
 		capture: nil, capture_loading: false, leaks: nil, retries: nil, allow_flaky: nil, quarantine: nil, flakes_path: nil, output_paths: [], warm_loaders: nil, timeline: false, elastic: nil, variants: nil,
-		yjit: nil, browser_tests: :default, named_files: {}
+		yjit: nil, browser_tests: :default, named_files: {}, reuse: nil
 	)
 		raise ArgumentError, "browser_tests must be :default, :only or :all, not #{browser_tests.inspect}." unless browser_tests in :default | :only | :all
 
 		@variant_filter = variants
 		@browser_tests = browser_tests
 		@named_files = named_files
+		@reuse = reuse
+		@reused_keys = (reuse || {}).fetch(:keys, {})
+		@reusable = true
 		@timeline = Quickdraw::Timeline.new if timeline
 		@elastic_allowed = elastic
 		@yjit = yjit
@@ -475,6 +482,7 @@ class Quickdraw::Coordinator
 		@debug_queue = []
 		@debugger = nil
 		@outcome = Quickdraw::Outcome.new
+		@outcome.reused = (reuse || {}).fetch(:tests, 0)
 		@capture = capture
 		@capture_loading = capture_loading
 		@leaks = leaks
@@ -529,6 +537,8 @@ class Quickdraw::Coordinator
 	end
 
 	def call
+		return reuse_everything if @outcome.reused > 0 && @display_paths.empty?
+
 		started_at = Time.now
 		@reporter.booting
 		@forking = Process.respond_to?(:fork)
@@ -541,7 +551,7 @@ class Quickdraw::Coordinator
 		@gemfiles = {}
 
 		# First, so it opens while config boots.
-		@history = Quickdraw::HistoryProcess.new(@history_path) if @history_path
+		@history = Quickdraw::HistoryProcess.new(@history_path, reuse: @reuse&.slice(:snapshot)) if @history_path
 		# A retry needs a fresh worker, which needs fork.
 		# Channels for retries open before config is read, so for as many as it could ask for.
 		@retries = Retries.new(@forking ? (@retry_count || Quickdraw::Configuration::MOST_RETRIES) : 0, fail_fast: @fail_fast, in_history: !@history.nil?)
@@ -698,6 +708,21 @@ class Quickdraw::Coordinator
 		interrupt_writer&.close
 	end
 
+	# When no test needs to run, neither does config.
+	private def reuse_everything
+		@outcome.browser_files_left_out = @reuse.fetch(:left_out).size
+		@outcome.files = 0
+		@outcome.unfinished_files = 0
+		@outcome.workers_added = 0
+		@outcome.worker_time = 0.0
+		@outcome.duration = 0.0
+		@outcome.recorded = false
+		@reporter.booting
+		@reporter.start(processes: 0, worker_choice: "none needed", seed: @seed, paths: [], estimate: nil, capture: true)
+		@reporter.finish(@outcome)
+		@outcome
+	end
+
 	# With a format other programs read, to stderr.
 	private def write_coverage
 		@coverage.write
@@ -782,6 +807,7 @@ class Quickdraw::Coordinator
 			gemfile: @gemfiles[group], directory:,
 			control:, test_output_to_stderr: @test_output_to_stderr, profile: @profile, coverage: !@coverage.nil?, group:, report: report_writer,
 			capture: @capture, capture_loading: @capture_loading, leaks: @leaks,
+			footprint: !@reuse.nil? && !@unrecorded_groups&.key?(group),
 		) do
 			coordinator_channels.each(&:close)
 			control_writer.close
@@ -863,6 +889,7 @@ class Quickdraw::Coordinator
 		@outcome.allow_flaky = @allow_flaky.nil? ? settings.fetch(:allow_flaky, false) : @allow_flaky
 		@elastic_allowed = settings.fetch(:elastic, false) if @elastic_allowed.nil?
 		@yjit = settings[:yjit] if @yjit.nil?
+		@reusable = settings.fetch(:reuse, true)
 		@configured_processes = settings[:processes] unless @processes
 		@processes ||= @configured_processes
 		@browser_by_default = settings.fetch(:browser_by_default, false)
@@ -912,6 +939,8 @@ class Quickdraw::Coordinator
 		@gemfiles = groups.to_h { |name, _patterns, gemfile| [name, gemfile] }
 		@variants = groups.to_h { |name, *, variant| [name, variant] }
 		browser_groups = groups.filter_map { |name, *, browser, _variant| [name, true] if browser }.to_h
+		# What a browser runs can't be followed.
+		@unrecorded_groups = groups.filter_map { |name, *, browser, variant| [name, true] if browser || variant }.to_h
 		@unloaded = @unloaded.flat_map do |path, display_path|
 			groups_of(display_path, groups).map { |group| [path, display_path, group] }
 		end
@@ -934,7 +963,8 @@ class Quickdraw::Coordinator
 		end
 
 		left_out, @unloaded = @unloaded.partition { |path, _display_path, group| !selected?(path, browser_groups.key?(group)) }
-		@outcome.browser_files_left_out = left_out.filter_map { |_path, display_path, group| display_path if browser_groups.key?(group) }.uniq.size
+		@left_out = left_out.filter_map { |_path, display_path, group| display_path if browser_groups.key?(group) }.uniq
+		@outcome.browser_files_left_out = @left_out.size
 
 		# So its coverage isn't taken for the whole file's.
 		running = @unloaded.to_h { |_path, display_path| [display_path, true] }
@@ -1309,7 +1339,7 @@ class Quickdraw::Coordinator
 			load_errors: @load_errors,
 		}
 
-		@history.save(run, (coverage_map if @coverage))
+		@history.save(run, (coverage_map if @coverage), left_out: @left_out || [], reusable: @reusable)
 	rescue Quickdraw::History::Error => error
 		warn "Quickdraw couldn’t save this run to its history (#{error.message})."
 	ensure
@@ -1382,6 +1412,8 @@ class Quickdraw::Coordinator
 			end
 		in [:covered, path, sources]
 			(@coverage_map[display_path(path)] ||= {}).merge!(sources.to_h { |source| [source, true] })
+		in [:footprints, path, files, entries]
+			@history&.add_footprints(worker.process, display_path(path), files, entries)
 		end
 	end
 
@@ -1412,6 +1444,7 @@ class Quickdraw::Coordinator
 				indices.select! { |index| @only_keys.key?(keys[index]) }
 			end
 
+			indices.reject! { |index| @reused_keys.key?(keys[index]) } if @reused_keys.any?
 			indices = with_followed(tests, indices)
 
 			variant = @variants[worker.group]

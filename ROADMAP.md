@@ -151,8 +151,12 @@ Stored in SQLite at `.quickdraw/history.sqlite3` (built; `lib/quickdraw/history.
     - A loader that exits is started again before the next run; quitting or Ctrl-C asks every loader to stop, waits 3s for them to exit (running their `at_exit` hooks), then kills what's left.
     - A group's loader starts warm after the group's first run, which uses a loader of its own as before.
     - **Still to do:** reboots happen when a run needs them, rather than in the background as soon as a file is saved; files config evaluates with `load` (rather than `require`) outside `config/` aren't tracked, so changing one doesn't reboot.
-  - **Only affected tests:** a changed test file reruns that file. A changed app file reruns the tests that cover it, using the impact map, then everything that failed.
-- Test impact analysis: per-test coverage map, so `--changed` and watch mode run only affected tests.
+  - **Only affected tests:** a changed test file reruns that file. A changed app file reruns the tests that used it, by what `Quickdraw::Reuse` recorded, then everything that failed.
+- **Test impact analysis** (done for a plain `qd`): it runs only the tests that failed, are new, or use something that's changed (`Quickdraw::Footprint` records, `Quickdraw::Reuse` chooses).
+  - It traces only the project's own files, with a `TracePoint` for each, targeted at its compiled code, so gems and Ruby's library run at full speed. A call costs about 80ns. Ruby's `Coverage` can't be switched per test without reading every file's counts after each.
+  - What it costs, with four workers and Bundler: 20,000 trivial tests take 0.70s rather than 0.63s. 4,000 tests that do nothing but call small methods, the worst case, take 0.82s rather than 0.60s. After that, a run with nothing changed takes about 0.35s, and one after an edit to one method in the second suite 0.52s, running 13 tests.
+  - When it can't tell what a test used, it runs it. It was checked by making random edits to a small project and comparing with full runs.
+  - **Still to do:** use the same record for watch mode and `--changed`, which still go by names or a coverage run; let config name files that no test depends on, as adding or editing one nothing was seen to read runs everything; a C extension could make a call cost less.
 - CI sharding balanced by timings (`--shard 2/8`), and an optional dynamic cross-machine queue.
 - Load profiling: time spent in helpers and each test file's `require`s.
 

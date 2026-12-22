@@ -576,6 +576,7 @@ class Quickdraw::Reporters::Human
 
 		pending = @set_aside.select { |_path, _test, skipped| skipped["pending"] }
 		notes << ["Pending", listed(pending.map { |path, test, _skipped| "#{path}:#{test['line']} #{name_of(test)}" })] if pending.any?
+		notes << ["Reused", reused(outcome)] if outcome.reused > 0
 		notes << ["Left out", left_out(outcome)] if outcome.browser_files_left_out > 0
 
 		if (slowest = run_bound_by_slowest(outcome))

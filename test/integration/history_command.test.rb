@@ -132,8 +132,7 @@ class HistoryCommandTest < Quickdraw::Test
 		project.commit("Add a test")
 		project.run("-p", "1", env: { "QUICKDRAW_FIXTURE_FAIL" => "1" })
 		project.write("a.test.rb" => "#{test_file}# Fixed\n")
-		project.run("-p", "1")
-		project.run("-p", "1")
+		2.times { project.run("-p", "1", "--no-reuse") }
 
 		refute_includes project.run("history").stdout, "Flaky tests"
 

@@ -51,6 +51,8 @@ module Quickdraw
 	autoload :Browser, "quickdraw/browser"
 	autoload :History, "quickdraw/history"
 	autoload :HistoryProcess, "quickdraw/history_process"
+	autoload :Footprint, "quickdraw/footprint"
+	autoload :Reuse, "quickdraw/reuse"
 	autoload :Filter, "quickdraw/filter"
 	autoload :WorkerTuner, "quickdraw/worker_tuner"
 	autoload :Elastic, "quickdraw/elastic"
