@@ -29,4 +29,7 @@ if RUBY_ENGINE == "ruby"
 	end
 end
 
+# For the debugger integration tests. TruffleRuby no longer has it as a default gem.
+gem "irb" if RUBY_ENGINE == "truffleruby"
+
 gem "refract"
