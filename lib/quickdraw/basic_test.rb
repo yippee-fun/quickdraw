@@ -39,18 +39,21 @@ class Quickdraw::BasicTest
 	# Registered by the method defining the test, whose caller Quickdraw.register
 	# looks at.
 	private_class_method def self.definition(description, line:, timeout:, mutation:, after_tests:, &block)
-		if block
-			@occurrences ||= {}
-			@description_counts ||= Hash.new(0)
-			@occurrences[block.source_location] = @description_counts[description] += 1
-		end
+		(@defined ||= []) << [description, block] if block
 
 		Quickdraw::Definition.new(test_class: self, description:, block:, timeout:, line:, mutation:, after_tests:)
 	end
 
 	# Which of the class's tests with its description the test with `block` is,
-	# from 1. A test made other than by `test` is the first.
-	def self.occurrence(block) = @occurrences&.[](block.source_location) || 1
+	# from 1. A test made other than by `test` is the first. Worked out when
+	# it's asked for, since only tests that check properties need it. Blocks at
+	# the same place, as when a loop defines tests, count as the last of them.
+	def self.occurrence(block)
+		location = block.source_location
+		position = @defined&.rindex { |_description, other| other.source_location == location } or return 1
+		description, = @defined[position]
+		@defined.first(position + 1).count { |other, _block| other == description }
+	end
 
 	# Groups tests under a description, which prefixes their names. The group is
 	# a subclass, so it can define helpers and override setup, calling super.

@@ -23,6 +23,10 @@ class Quickdraw::Worker
 	# The integers a queued result is: its index, duration, stats and assertions.
 	RESULT_INTEGERS = 3 + Quickdraw::STATS.size
 
+	# What plain passing tests' results share, rather than each having its own.
+	NO_PROBLEMS = [].freeze
+	NO_COUNTS = {}.freeze
+
 	class Recorder
 		PHASE_INDICES = Quickdraw::PHASES.each_with_index.to_h.freeze
 		CPU = Quickdraw::STATS.index("cpu")
@@ -262,7 +266,7 @@ class Quickdraw::Worker
 				Quickdraw::Debugger.hook_debug_gem
 				covered(path) if @coverage
 				@channel.write(loaded)
-			in [:run, path, indices, gathered]
+			in [:run, path, indices, gathered, *budget]
 				@channel.write([:started])
 				tests = @files.fetch(path)
 				# Frozen, since Marshal shares what several of them were given.
@@ -270,8 +274,18 @@ class Quickdraw::Worker
 				@capture&.start
 
 				unsent = 0
+				# Once the tests have taken this many nanoseconds, if given, the
+				# rest go back to the coordinator, so a file whose tests turn out
+				# to be slow doesn't leave them all to this worker.
+				budget = budget.first || Float::INFINITY
+				spent = 0
 
-				indices.each do |index|
+				indices.each_with_index do |index, position|
+					if spent >= budget
+						@channel.write([:unstarted, indices.drop(position)])
+						break
+					end
+
 					seed(path, index)
 					definition = tests[index]
 					# The coordinator takes the first test it has no result for as
@@ -279,6 +293,7 @@ class Quickdraw::Worker
 					# timeout. Only tests with the same timeout can wait unsent.
 					@channel.flush if definition.timeout
 					result = run(definition, gathered[index], compact: true)
+					spent += (Array === result) ? result[0] : result["duration"]
 
 					if Array === result && result[3].empty? && !definition.timeout
 						duration, stats, assertions = result
@@ -374,25 +389,37 @@ class Quickdraw::Worker
 	end
 
 	private_class_method def self.plain_pass(duration, stats, assertions, counts)
-		{ "assertions" => assertions, "failures" => [], "errors" => [], "skipped" => nil, "stats" => stats, "duration" => duration, "profile" => nil, "counts" => counts }
+		{ "assertions" => assertions, "failures" => NO_PROBLEMS, "errors" => NO_PROBLEMS, "skipped" => nil, "stats" => stats, "duration" => duration, "profile" => nil, "counts" => counts }
 	end
 
 	# Yields the index and result, as Recorder#to_h makes it, of each test in a
-	# message a worker sent results in: one, or those that were queued.
-	def self.each_result(message)
+	# message a worker sent results in: one, or those that were queued. Workers
+	# send times as nanoseconds, since integers are much cheaper to send than
+	# floats. With `seconds`, they're converted.
+	def self.each_result(message, seconds: false)
 		case message
 		in [:result, index, sent]
-			yield index, result(sent)
+			result = result(sent)
+			to_seconds(result) if seconds
+			yield index, result
 		in [:integers, integers]
 			raise ArgumentError, "Expected #{RESULT_INTEGERS} integers for each result, but got #{integers.size}." unless (integers.size % RESULT_INTEGERS).zero?
 
-			offset = 0
-
-			while offset < integers.size
-				yield integers[offset], plain_pass(integers[offset + 1], integers[offset + 2, Quickdraw::STATS.size], integers[offset + RESULT_INTEGERS - 1], {})
-				offset += RESULT_INTEGERS
+			# Nearly every test's result comes this way, so there's no loop over its stats.
+			integers.each_slice(RESULT_INTEGERS) do |index, duration, setup, body, teardown, cpu, gc, allocations, assertions|
+				if seconds
+					yield index, plain_pass(duration / 1e9, [setup / 1e9, body / 1e9, teardown / 1e9, cpu / 1e9, gc / 1e9, allocations], assertions, NO_COUNTS)
+				else
+					yield index, plain_pass(duration, [setup, body, teardown, cpu, gc, allocations], assertions, NO_COUNTS)
+				end
 			end
 		end
+	end
+
+	private_class_method def self.to_seconds(result)
+		result["duration"] /= 1e9
+		stats = result["stats"]
+		stats.each_index { |index| stats[index] /= 1e9 unless index == Recorder::ALLOCATIONS }
 	end
 
 	private def describe(definition)
@@ -401,7 +428,7 @@ class Quickdraw::Worker
 			@warned_about_timeouts = true
 		end
 
-		{
+		description = {
 			"description" => definition.description&.then { |it| without_anonymous_modules(Quickdraw.utf8(Quickdraw.plain_string(it))) },
 			"line" => definition.line,
 			# Once per named class, since test files load in an anonymous module, so
@@ -409,9 +436,11 @@ class Quickdraw::Worker
 			"class_name" => (@class_names[definition.test_class] ||= definition.test_class.name&.then { |it| without_anonymous_modules(Quickdraw.utf8(it)) }),
 			# So the coordinator can kill a worker whose watchdog can't run.
 			"timeout" => (definition.timeout || Quickdraw::Config.timeout if @timeouts),
-			**(definition.mutation ? {} : { "mutation" => false }),
-			**(@variant ? { "variant" => @variant } : {}),
 		}
+
+		description["mutation"] = false unless definition.mutation
+		description["variant"] = @variant if @variant
+		description
 	end
 
 	# The indices of the tests in `tests`, its file's, that an after_tests test
