@@ -47,6 +47,7 @@ class Quickdraw::Coordinator
 		# history, used until this run has its own measurements, and `expected`
 		# each test's own, or nil where history has none. `run_average` is this
 		# run's average test so far, or nil, for a file history doesn't know.
+		# `more_files` is whether other workers have files of their own to load.
 		#
 		# Tests run in a random order, except that slow ones (see #slow?) go first,
 		# slowest first, so the longest work doesn't start last and leave other
@@ -56,7 +57,7 @@ class Quickdraw::Coordinator
 		#
 		# An after_tests test waits until the tests it follows have their final
 		# results (see BasicTest.after_tests), so `indices` must include them.
-		def initialize(path:, display_path:, group:, variant:, tests:, keys:, indices:, load_duration:, prior_average:, random:, expected: nil, run_average: nil)
+		def initialize(path:, display_path:, group:, variant:, tests:, keys:, indices:, load_duration:, prior_average:, random:, expected: nil, run_average: nil, more_files: false)
 			@path = path
 			@display_path = display_path
 			@group = group
@@ -85,11 +86,12 @@ class Quickdraw::Coordinator
 			end
 
 			# The first batch can fill the budget, going by history, or else by the
-			# run's other files, up to a quarter of the file in case its tests are
-			# slower. A worker gives back what it doesn't get to (see #give_back).
+			# run's other files. A worker gives back what it doesn't get to (see
+			# #give_back), but only after a slow test, so when others may be waiting
+			# for this file's tests, it's up to a quarter of them.
 			@run_average = run_average
 			@batch_size = if (average = prior_average || run_average)
-				(BATCH_BUDGET / [average, 1e-9].max).floor.clamp(1, [@pending.size / 4, 1].max)
+				(BATCH_BUDGET / [average, 1e-9].max).floor.clamp(1, [more_files ? @pending.size : @pending.size / 4, 1].max)
 			else
 				1
 			end
@@ -1431,6 +1433,7 @@ class Quickdraw::Coordinator
 				load_duration:,
 				prior_average: (known.sum / known.size if known.any?),
 				run_average: (@tests_time / @tests_run if @tests_run > 0),
+				more_files: @unloaded.count { |_path, _display_path, group| group == worker.group } >= @workers.size,
 				expected:,
 				random: Random.new(Quickdraw.stable_hash("#{@seed}:#{display_path}")),
 			)
