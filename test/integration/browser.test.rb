@@ -37,11 +37,13 @@ class BrowserTest < Quickdraw::Test
 		end
 	RUBY
 
-	def app(browser, files)
+	# A browser's first page can take seconds on a busy machine, so the projects'
+	# timeouts are long. Tests of what happens after one give their own.
+	def app(browser, files, timeout = 10)
 		project(
 			"config/quickdraw.rb" => <<~RUBY,
 				Quickdraw.configure do |config|
-					config.browser("test/browser/**/*.test.rb", browser: "#{browser}", timeout: 2) do
+					config.browser("test/browser/**/*.test.rb", browser: "#{browser}", timeout: #{timeout}) do
 						require_relative "../app"
 						App
 					end
@@ -163,7 +165,8 @@ class BrowserTest < Quickdraw::Test
 			end
 
 			test "raises what the app raised in the test", timeout: 40 do
-				result = run_browser(browser, app(browser, "test/browser/page.test.rb" => <<~RUBY), "-p", "1", "--format", "human")
+				# The streaming page never finishes loading, so each run of it waits out the timeout twice.
+				project = app(browser, { "test/browser/page.test.rb" => <<~RUBY }, 4)
 					class PageTest < Quickdraw::Test
 						include Quickdraw::Browser
 
@@ -178,6 +181,8 @@ class BrowserTest < Quickdraw::Test
 						end
 					end
 				RUBY
+
+				result = run_browser(browser, project, "-p", "1", "--retry", "0", "--format", "human")
 
 				refute result.success?
 				assert_includes result.output, "RuntimeError: Boom from the app"
@@ -321,7 +326,7 @@ class BrowserTest < Quickdraw::Test
 		project(
 			"config/quickdraw.rb" => <<~RUBY,
 				Quickdraw.configure do |config|
-					config.browser("test/browser/**/*.test.rb", browsers: [:chromium, :webkit], timeout: 2) do
+					config.browser("test/browser/**/*.test.rb", browsers: [:chromium, :webkit], timeout: 10) do
 						require_relative "../app"
 						App
 					end
@@ -639,7 +644,7 @@ class BrowserTest < Quickdraw::Test
 		"config/quickdraw.rb" => <<~RUBY,
 			Quickdraw.configure do |config|
 				config.rails
-				config.browser("test/system/**/*.test.rb", timeout: 2) { Rails.application }
+				config.browser("test/system/**/*.test.rb", timeout: 10) { Rails.application }
 			end
 		RUBY
 		"config/application.rb" => <<~RUBY,

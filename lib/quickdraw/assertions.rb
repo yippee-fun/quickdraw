@@ -227,7 +227,7 @@ module Quickdraw::Assertions
 		error
 	rescue Exception => error
 		assert(expected === error) do
-			"expected block to raise #{expected.inspect} but #{error.class.inspect} was raised instead"
+			"expected block to raise #{expected.inspect}, but it raised #{Quickdraw::Assertions.describe_error(error)}"
 		end
 
 		error
@@ -239,7 +239,7 @@ module Quickdraw::Assertions
 	rescue Quickdraw::Interrupted, Quickdraw::BasicTest::Skip
 		raise
 	rescue Exception => error
-		failure! { "expected block not to raise, but #{error.class.inspect} was raised" }
+		failure! { "expected block not to raise, but it raised #{Quickdraw::Assertions.describe_error(error)}" }
 	end
 
 	# Passes if the block changes the value of `expression`, which is called
@@ -323,6 +323,26 @@ module Quickdraw::Assertions
 	def self.describe(expression)
 		path, line = (Proc === expression) && expression.source_location
 		path ? "the value at #{path.delete_prefix("#{Quickdraw::ROOT}/")}:#{line}" : expression.inspect
+	end
+
+	# How many of an unexpected error's frames to show.
+	ERROR_FRAMES = 10
+	# Everything from here on in a backtrace is Quickdraw starting up.
+	EXECUTABLES = "#{File.expand_path('../exe', Quickdraw::LIB)}/".freeze
+
+	# An error the test's block raised that it wasn't expected to: its class and
+	# message, then where it was raised, since only the failure is reported.
+	# Without Quickdraw's own frames, unless it has no others.
+	def self.describe_error(error)
+		message = Quickdraw.utf8(Quickdraw.plain_string(error.message))
+		backtrace = (error.backtrace || []).map { |frame| Quickdraw.utf8(Quickdraw.plain_string(frame)) }
+		frames = backtrace.take_while { |frame| !frame.start_with?(EXECUTABLES) }.reject { |frame| frame.start_with?("#{Quickdraw::LIB}/") }
+		frames = backtrace if frames.empty?
+
+		lines = frames.first(ERROR_FRAMES).map { |frame| "  #{frame.delete_prefix("#{Quickdraw::ROOT}/")}" }
+		lines << "  … and #{frames.size - ERROR_FRAMES} more" if frames.size > ERROR_FRAMES
+
+		["#{error.class.inspect}: #{message}", *(["", *lines] if lines.any?)].join("\n")
 	end
 
 	# Strings longer than this fail showing where they come closest to what was
