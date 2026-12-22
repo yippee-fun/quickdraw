@@ -17,6 +17,7 @@ module Quickdraw
 	# Where Quickdraw runs, before a test can change directory.
 	ROOT = Dir.pwd.freeze
 
+	autoload :CodeCache, "quickdraw/code_cache"
 	autoload :CLI, "quickdraw/cli"
 	autoload :Commands, "quickdraw/commands"
 	autoload :Watch, "quickdraw/watch"
@@ -87,7 +88,6 @@ module Quickdraw
 	class Interrupted < Exception; end
 
 	Null = Object.new.freeze
-	Config = Configuration.new
 
 	def self.configure(&)
 		yield Config
@@ -265,4 +265,9 @@ module Quickdraw
 
 		Marshal.load(data)
 	end
+
+	# Before anything else loads one of Quickdraw's files.
+	CodeCache.install
+
+	Config = Configuration.new
 end
