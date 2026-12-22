@@ -46,6 +46,7 @@ class Quickdraw::Reporters::GitHubActions
 			@io.puts self.class.annotation("warning", file: path, line: test["line"], title: "#{plain(name_of(test))} left state behind", message: body)
 		end
 
+		@io.puts "::notice title=Results reused::#{data("Reused #{reused(outcome)}.")}" if outcome.reused > 0
 		@io.puts "::notice title=Browser tests left out::#{data("Left out #{left_out(outcome)}.")}" if outcome.browser_files_left_out > 0
 
 		write_summary(outcome) if @summary_path && !@summary_path.empty?

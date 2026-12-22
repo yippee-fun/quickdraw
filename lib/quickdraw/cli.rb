@@ -130,6 +130,7 @@ class Quickdraw::CLI
 		"--efficiency" => :efficiency,
 		"--elastic" => :elastic,
 		"--yjit" => :yjit,
+		"--reuse" => :reuse,
 		"-w" => :watch,
 		"--watch" => :watch,
 	}.freeze
@@ -141,6 +142,7 @@ class Quickdraw::CLI
 		"--no-capture" => :capture,
 		"--no-elastic" => :elastic,
 		"--no-yjit" => :yjit,
+		"--no-reuse" => :reuse,
 		"--no-history" => :history,
 	}.freeze
 
@@ -359,6 +361,8 @@ class Quickdraw::CLI
 		# memory and scheduling overhead outweighs it.
 		options[:max_processes] = cpu_cores * 3
 
+		# Someone repeating a run wants the same tests.
+		options[:seeded] = !options[:seed].nil? || ENV.key?("SEED")
 		options[:seed] ||= ENV["SEED"]&.then do |it|
 			Integer(it, exception: false) || usage_error("SEED must be a whole number, not #{it.inspect}.")
 		end
@@ -439,6 +443,10 @@ class Quickdraw::CLI
 
 			parser.on("--base REF", "With --changed, what changed since this branched from REF, as in a pull request") do |ref|
 				options[:base] = ref
+			end
+
+			parser.on("--[no-]reuse", "With --no-reuse, run every test, even those that passed and use nothing that’s changed since (default: --reuse, except on CI)") do |it|
+				options[:reuse] = it
 			end
 
 			parser.on("--fail-fast", "Stop starting tests after the first failure or error") do
@@ -709,6 +717,14 @@ class Quickdraw::CLI
 		files, named = changed_test_files(files, history: options[:history], base: options[:base]) if options[:changed]
 		only_keys = nil
 		whole_files = {}
+		reuse = reuse(options, files)
+
+		if reuse&.fetch(:tests, 0)&.positive?
+			files = reuse[:files] - reuse[:left_out]
+			files = reuse[:files] if files.any?
+		elsif reuse && reuse[:reason]
+			warn "Running every test, since #{reuse[:reason]}."
+		end
 
 		if options[:failed]
 			failing_tests, unloadable_files = failing
@@ -772,6 +788,7 @@ class Quickdraw::CLI
 				*options[:browsers].sort.map { |browser| "--browser #{browser}" },
 				("--failed" if options[:failed]),
 				("--changed" if options[:changed]),
+				("--reuse" if reuse&.fetch(:tests, 0)&.positive?),
 				("path contains #{options[:path_contains]}" if options[:path_contains]),
 				*options[:required_names]&.map { |name| "name matches #{name}" },
 			].compact.inspect,
@@ -799,7 +816,8 @@ class Quickdraw::CLI
 			quarantine: options[:quarantine],
 			flakes_path: options[:flakes_path],
 			output_paths: [*options[:outputs].filter_map(&:last), (File.expand_path(Quickdraw::Reporters::LastRun::PATH) if options[:history])].compact,
-			repeatable: !options[:changed],
+			repeatable: !options[:changed] && !reuse&.fetch(:tests, 0)&.positive?,
+			reuse:,
 			warm_loaders: options[:warm_loaders],
 			timeline: options[:timeline],
 			elastic: options[:elastic],
@@ -808,6 +826,23 @@ class Quickdraw::CLI
 			browser_tests:,
 			named_files:,
 		).call
+	end
+
+	# What the coordinator needs to record what tests use, and for a plain run,
+	# with nothing said about which tests to run or how to order them, which
+	# results it can reuse (see Reuse). Nil to do neither, as on CI, which
+	# should run everything and rarely keeps what's recorded.
+	private def reuse(options, files)
+		wanted = options[:reuse].nil? ? !Quickdraw::Reporters.ci? : options[:reuse]
+		return unless options[:history] && Quickdraw::Footprint.supported?
+		return if options[:watch] || options[:coverage] || options[:profile]
+		return if options[:reuse].nil? && !wanted
+
+		plain = wanted && !@scope && !options[:seeded] && !options[:failed] && !options[:changed] &&
+			[:patterns, :names, :excludes, :browsers].all? { |key| options[key].empty? }
+		return {} unless plain && File.exist?(File.join(File.dirname(HISTORY_PATH), "reuse"))
+
+		Quickdraw.isolate { Quickdraw::Reuse.select(HISTORY_PATH, files) } || {}
 	end
 
 	# See Coordinator#selected?.

@@ -13,7 +13,7 @@ class HistoryProcessTest < Quickdraw::Test
 		details = { "failures" => [{ "message" => "no" }], "errors" => [] }
 
 		records = Records.new
-		records.receive([:file, "a.test.rb", keys, [3, 7], [1]])
+		records.receive([:file, "a.test.rb", keys, [3, 7], [1], false])
 		records.receive([:passed, [0, 1, 2, 4, 5, 6, 0.5, *stats].pack(Records::PASSED)])
 		records.receive([:others, [[0, 0, "failed", 0.125, nil, 1, details, 8, 9, 10]]])
 

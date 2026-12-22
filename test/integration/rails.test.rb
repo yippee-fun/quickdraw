@@ -128,6 +128,43 @@ class RailsTest < Quickdraw::Test
 		end
 	end
 
+	test "an edit runs only the tests that used the method or template", timeout: 60 do
+		skip "Run history needs sqlite3" unless bundled?("sqlite3")
+
+		project = app(
+			"config/application.rb" => APP["config/application.rb"].sub("require \"active_record/railtie\"\n", "\\0require \"action_controller/railtie\"\nrequire \"action_view/railtie\"\n"),
+			"app/models/user.rb" => "class User < ActiveRecord::Base\n\thas_many :namesakes, -> { order(:id) }, class_name: 'User', primary_key: :name, foreign_key: :name\n\n\tdef greeting = \"Hi \#{name}\"\n\n\tdef shout = name.upcase\nend\n",
+			"app/controllers/application_controller.rb" => "class ApplicationController < ActionController::Base; end\n",
+			"app/views/users/show.html.erb" => "<p><%= name %></p>\n",
+			"app/views/users/other.html.erb" => "<b><%= name %></b>\n",
+			".gitignore" => ".quickdraw/\ndb/*.sqlite3*\nlog/\ntmp/\n",
+			"test/user.test.rb" => <<~RUBY,
+				class UserTest < Quickdraw::Test
+					test("greeting") { assert_equal User.new(name: "Ada").greeting, "Hi Ada" }
+					test("shout") { assert_equal User.new(name: "Ada").shout, "ADA" }
+					2.times { |i| test("show \#{i}") { assert_includes ApplicationController.render("users/show", layout: false, locals: { name: "Ada" }), "Ada" } }
+					test("other") { assert_includes ApplicationController.render("users/other", layout: false, locals: { name: "Ada" }), "Ada" }
+					2.times { |i| test("namesakes \#{i}") { assert_equal User.create!(name: "Ada").namesakes.size, 1 } }
+				end
+			RUBY
+		)
+		project.commit
+
+		edit = lambda do |path = nil, from = nil, to = nil|
+			project.write(path => File.read(File.join(project.directory, path)).sub(from, to)) if path
+			result = project.run("-p", "1", "--format", "json", timeout: 30)
+			assert(result.success?) { result.output }
+			result.events.filter_map { |event| event["name"].split(" › ").last if event["event"] == "test" }.sort
+		end
+
+		assert_equal edit.call.size, 7
+		assert_equal edit.call, []
+		assert_equal edit.call("app/models/user.rb", "name.upcase", "name.to_s.upcase"), ["shout"]
+		assert_equal edit.call("app/views/users/show.html.erb", "<p>", "<p class='a'>"), ["show 0", "show 1"]
+		# The first to use it made a query that the second was given.
+		assert_equal ["namesakes 0", "namesakes 1"] - edit.call("app/models/user.rb", "order(:id)", "order(:name)"), []
+	end
+
 	# For watch mode: an app with `test` in test/user.test.rb, whose config
 	# counts the times it boots, in a log, which watch mode ignores.
 	def watched_app(test:, reloading:, eager_load: false) = app(

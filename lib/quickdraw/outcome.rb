@@ -34,6 +34,7 @@ class Quickdraw::Outcome
 		@not_run = 0
 		@unloaded_files = 0
 		@browser_files_left_out = 0
+		@reused = 0
 		@refused = false
 		@unexplained_crash = false
 		@processes_failed = false
@@ -63,6 +64,10 @@ class Quickdraw::Outcome
 
 	# Browser test files a plain run left out (see Coordinator#selected?).
 	attr_accessor :browser_files_left_out
+
+	# Tests a plain run left out, as they passed before and nothing they used
+	# has changed since (see Reuse).
+	attr_accessor :reused
 
 	# Whether the run asked for browser tests config doesn't have, so nothing ran.
 	attr_accessor :refused

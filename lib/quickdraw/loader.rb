@@ -35,10 +35,12 @@ class Quickdraw::Loader
 	# config to say. With `capture_loading`, what loading files prints goes to
 	# the reporter.
 	#
+	# With `footprint`, it records what config and each test use (see Footprint).
+	#
 	# With a `link` instead (see WarmLoaders), the loader stays booted for
 	# watch mode, and serves a run at a time, each with the commands, report
 	# and channels above as named pipes in a directory, rather than once.
-	def initialize(channels, test_files, seed, control: nil, test_output_to_stderr: false, profile: false, coverage: false, group: nil, report: nil, capture: false, capture_loading: false, leaks: nil, link: nil, directory: nil)
+	def initialize(channels, test_files, seed, control: nil, test_output_to_stderr: false, profile: false, coverage: false, group: nil, report: nil, capture: false, capture_loading: false, leaks: nil, link: nil, directory: nil, footprint: false)
 		@channels = channels
 		@test_files = test_files
 		@seed = seed
@@ -54,6 +56,7 @@ class Quickdraw::Loader
 		@link = link
 		@warmed = false
 		@directory = directory
+		@footprint = footprint
 		@running = {}
 		@statuses = []
 		@yjit = false
@@ -154,11 +157,14 @@ class Quickdraw::Loader
 		trap("INT") { nil }
 
 		Quickdraw::CoverageCollector.start if @coverage
+		# Before config loads the project's code, so it can be traced.
+		Quickdraw::Footprint.start if @footprint
 
 		begin
 			self.class.boot(group: @group)
 			# A warm loader runs them for each run it serves (see #serve_run).
 			before_run unless @link
+			Quickdraw::Footprint.stop if @footprint && Quickdraw::Config.settings[:reuse] == false
 		rescue Exception => error
 			raise unless @report || @link
 
@@ -495,8 +501,14 @@ class Quickdraw::Loader
 
 		ENV["QUICKDRAW_WORKER"] = index.to_s
 		ENV["TEST_ENV_NUMBER"] = (index == 0) ? "" : (index + 1).to_s
+		if @footprint
+			# The loader started watching, so noticed itself starting this one.
+			Quickdraw::Leaks::ProcessStarts.started = false
+			Quickdraw::Footprint.current&.forked
+		end
+
 		# Before the callbacks, so processes they start aren't blamed on tests.
-		Quickdraw::Leaks::ProcessStarts.watch if leaks
+		Quickdraw::Leaks::ProcessStarts.watch if leaks && !Quickdraw::Leaks::ProcessStarts.watching?
 		begin
 			Quickdraw::Config.after_forking_callbacks.each(&:call)
 		rescue StandardError, ScriptError => error
@@ -505,7 +517,7 @@ class Quickdraw::Loader
 		end
 
 		RubyVM::YJIT.enable if @yjit
-		Quickdraw::Worker.new(channel, test_files, @seed, timeouts:, profile: @profile, coverage: @coverage, capture:, leaks:, variant:).call
+		Quickdraw::Worker.new(channel, test_files, @seed, timeouts:, profile: @profile, coverage: @coverage, capture:, leaks:, variant:, footprint: (Quickdraw::Footprint.current if @footprint)).call
 	end
 
 	# Whether workers capture what tests print, as the run said or else config

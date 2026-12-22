@@ -6,7 +6,8 @@
 # lists state it left behind. A failure's or error's "context" is what the
 # test's `context` blocks showed with it. "variant" is the browser a test ran in, or a
 # file couldn't load in, when config.browser has several, or null. The
-# "finish" event's "browser_files_left_out" counts those a plain run left out.
+# "finish" event's "browser_files_left_out" counts those a plain run left out,
+# and "reused" the tests it didn't run again, as nothing they use has changed.
 class Quickdraw::Reporters::JSON
 	include Quickdraw::Reporters::Formatting
 
@@ -73,6 +74,7 @@ class Quickdraw::Reporters::JSON
 			"load_errors" => outcome.load_errors,
 			"not_run" => outcome.not_run,
 			"unloaded_files" => outcome.unloaded_files,
+			"reused" => outcome.reused,
 			"browser_files_left_out" => outcome.browser_files_left_out,
 			"duration" => outcome.duration,
 			"coverage" => outcome.coverage&.then do |coverage|

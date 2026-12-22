@@ -200,7 +200,8 @@ class Quickdraw::Worker
 	# whole, rather than mixed into its lines. `leaks` is :warn or :fail
 	# to check for state tests leave behind (see Leaks), or nil. `variant` is
 	# the variant of the worker's group (see Configuration::Group), or nil.
-	def initialize(channel, test_files, seed, timeouts: true, profile: false, coverage: false, capture: false, leaks: nil, variant: nil)
+	# `footprint` is the Footprint recording what tests use, or nil.
+	def initialize(channel, test_files, seed, timeouts: true, profile: false, coverage: false, capture: false, leaks: nil, variant: nil, footprint: nil)
 		raise ArgumentError, "leaks must be :warn, :fail or nil, not #{leaks.inspect}" unless leaks in :warn | :fail | nil
 		raise ArgumentError, "capture must be true, false or :loading, not #{capture.inspect}" unless capture in true | false | :loading
 
@@ -213,6 +214,7 @@ class Quickdraw::Worker
 		@capture_output = capture
 		@leak_mode = leaks
 		@variant = variant
+		@footprint = footprint
 		@coverage_totals = {}
 		@files = {}
 		@file_seeds = {}
@@ -248,6 +250,7 @@ class Quickdraw::Worker
 		@terminal_turn = Thread::Queue.new([true])
 		Quickdraw::Debugger.install(self)
 
+		@footprint&.booted
 		@channel.write([:ready, Process.pid])
 
 		while (message = read_command)
@@ -265,7 +268,9 @@ class Quickdraw::Worker
 				@leaks&.reset
 				Quickdraw::Debugger.hook_debug_gem
 				covered(path) if @coverage
+				@footprint&.finish(nil)
 				@channel.write(loaded)
+				send_footprints(path)
 			in [:run, path, indices, gathered, *budget]
 				@channel.write([:started])
 				tests = @files.fetch(path)
@@ -293,6 +298,7 @@ class Quickdraw::Worker
 					# timeout. Only tests with the same timeout can wait unsent.
 					@channel.flush if definition.timeout
 					result = run(definition, gathered[index], compact: true)
+					@footprint&.finish(index)
 					spent += (Array === result) ? result[0] : result["duration"]
 
 					if Array === result && result[3].empty? && !definition.timeout
@@ -313,6 +319,7 @@ class Quickdraw::Worker
 				@children_cpu = nil
 				@capture&.stop
 				covered(path) if @coverage
+				send_footprints(path)
 				@channel.write([:ready, Process.pid])
 			in [:baseline, path, subjects]
 				@channel.write([:baseline, path, *baseline(path, subjects)])
@@ -342,6 +349,10 @@ class Quickdraw::Worker
 		files = Quickdraw::CoverageCollector.take
 		Quickdraw::CoverageCollector.merge(@coverage_totals, files)
 		@channel.write([:covered, path, Quickdraw::CoverageCollector.run(files)])
+	end
+
+	private def send_footprints(path)
+		@channel.write([:footprints, path, *@footprint.take_entries]) if @footprint
 	end
 
 	private def load(path)

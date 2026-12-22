@@ -30,7 +30,14 @@ class Quickdraw::Leaks
 	# Waiting for child processes takes a few microseconds, so the methods that
 	# can leave one running set a flag. Not PTY.spawn, which is in a library.
 	module ProcessStarts
-		singleton_class.attr_accessor :started
+		singleton_class.attr_reader :started
+		# Called with nothing as each starts, for Footprint.
+		singleton_class.attr_writer :on_start
+
+		def self.started=(started)
+			@started = started
+			@on_start&.call if started
+		end
 
 		module Spawn
 			def spawn(...)
