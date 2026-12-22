@@ -39,11 +39,11 @@ class BrowserTest < Quickdraw::Test
 
 	# A browser's first page can take seconds on a busy machine, so the projects'
 	# timeouts are long. Tests of what happens after one give their own.
-	def app(browser, files)
+	def app(browser, files, timeout = 10)
 		project(
 			"config/quickdraw.rb" => <<~RUBY,
 				Quickdraw.configure do |config|
-					config.browser("test/browser/**/*.test.rb", browser: "#{browser}", timeout: 10) do
+					config.browser("test/browser/**/*.test.rb", browser: "#{browser}", timeout: #{timeout}) do
 						require_relative "../app"
 						App
 					end
@@ -165,7 +165,8 @@ class BrowserTest < Quickdraw::Test
 			end
 
 			test "raises what the app raised in the test", timeout: 40 do
-				result = run_browser(browser, app(browser, "test/browser/page.test.rb" => <<~RUBY), "-p", "1", "--format", "human")
+				# The streaming page never finishes loading, so each run of it waits out the timeout twice.
+				project = app(browser, { "test/browser/page.test.rb" => <<~RUBY }, 4)
 					class PageTest < Quickdraw::Test
 						include Quickdraw::Browser
 
@@ -180,6 +181,8 @@ class BrowserTest < Quickdraw::Test
 						end
 					end
 				RUBY
+
+				result = run_browser(browser, project, "-p", "1", "--retry", "0", "--format", "human")
 
 				refute result.success?
 				assert_includes result.output, "RuntimeError: Boom from the app"
