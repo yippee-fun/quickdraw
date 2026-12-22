@@ -52,6 +52,11 @@ class RailsTest < Quickdraw::Test
 			class UserTest < Quickdraw::Test
 				10.times do |i|
 					test("creates \#{i}") do
+						# The second worker starts once the first test shows there's work
+						# to share, and the others wait for it.
+						$first ? 1000.times { File.exist?("db/test.sqlite3_1") ? break : sleep(0.01) } : sleep(0.1)
+						$first = true
+
 						User.create!(name: "Ada")
 						assert_equal User.count, 1
 						assert_equal ActiveRecord::Base.connection_db_config.database, "db/test.sqlite3_\#{ENV['QUICKDRAW_WORKER']}"
