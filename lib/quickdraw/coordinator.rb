@@ -1433,7 +1433,7 @@ class Quickdraw::Coordinator
 				load_duration:,
 				prior_average: (known.sum / known.size if known.any?),
 				run_average: (@tests_time / @tests_run if @tests_run > 0),
-				more_files: @unloaded.count { |_path, _display_path, group| group == worker.group } >= @workers.size,
+				more_files: more_files?(worker.group),
 				expected:,
 				random: Random.new(Quickdraw.stable_hash("#{@seed}:#{display_path}")),
 			)
@@ -1716,6 +1716,13 @@ class Quickdraw::Coordinator
 	private def next_unloaded(group)
 		index = @unloaded.index { |_path, _display_path, file_group| file_group == group } or return
 		@unloaded.delete_at(index).first
+	end
+
+	# Whether `group` has a file left to load for every worker. Stops looking once
+	# it does, since this is asked for each file loaded.
+	private def more_files?(group)
+		wanted = @workers.size
+		@unloaded.any? { |_path, _display_path, file_group| file_group == group && (wanted -= 1) <= 0 }
 	end
 
 	# Stops the worker, and once it has exited (see #left), starts one in its
