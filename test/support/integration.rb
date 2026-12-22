@@ -130,7 +130,8 @@ module Integration
 		# size, which both streams go to, so everything is in stdout.
 		#
 		# A block is called with the output so far and the process's input about
-		# every 50ms, to interact with it as a person would.
+		# every 50ms, to interact with it as a person would, and with a Proc that
+		# sends Ctrl-C to every process, without typing it.
 		def run(*arguments, env: {}, timeout: 10, interrupt_when: nil, tty: nil, &interact)
 			# Unset what Quickdraw sets in this test's own worker, or the environment
 			# this suite runs in (an AI agent, GitHub Actions, an option parser
@@ -172,7 +173,7 @@ module Integration
 				IO.select(readers, nil, nil, 0.05)
 				drain(stdout_reader, stdout)
 				drain(stderr_reader, stderr)
-				interact&.call(Quickdraw.utf8("#{stdout}#{stderr}"), input)
+				interact&.call(Quickdraw.utf8("#{stdout}#{stderr}"), input, -> { Process.kill("INT", -pid) })
 
 				if interrupt_when && (interrupt_when.match?(stdout) || interrupt_when.match?(stderr))
 					Process.kill("INT", -pid)
