@@ -1,4 +1,15 @@
-## [Unreleased]
+## [0.2.0] - Unreleased
+
+Quickdraw has been rewritten since 0.1.0, so test files need changing:
+
+- Tests go in a class: `class ThingTest < Quickdraw::Test`. Files no longer run in an anonymous class.
+- `expect` and its matchers are gone. Use assertions, such as `assert_equal` and `assert_raises`.
+- `test(skip: true)` is gone. Call `skip` in the test, which stops there and is reported as skipped.
+- Tests run in worker processes, one thread each, in a random order.
+
+The [README](README.md) covers what's new, including properties, fuzzing, mutation testing, coverage, browser tests and Rails.
+
+More recently:
 
 - Once run history says how much work a run is, workers with two seconds or more of it each run tests with YJIT. `--[no-]yjit` or `config.yjit` overrides that.
 - The `qt` executable is now `qd`.

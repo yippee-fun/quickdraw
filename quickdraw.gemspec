@@ -8,7 +8,7 @@ Gem::Specification.new do |spec|
 	spec.authors = ["Joel Drapper"]
 	spec.email = ["joel@drapper.me"]
 	spec.summary = "A Ruby test framework that uses every core."
-	spec.homepage = "https://github.com/joeldrapper/quickdraw"
+	spec.homepage = "https://github.com/yippee-fun/quickdraw"
 	spec.license = "MIT"
 	spec.required_ruby_version = ">= 3.3.1"
 

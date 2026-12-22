@@ -14,6 +14,16 @@ Quickdraw is a fast test framework for Ruby, built to use every core.
 
 It supports Ruby 3.3.1 and later.
 
+## Installing
+
+Add it to your Gemfile, then run `bundle install`:
+
+```ruby
+gem "quickdraw", group: :test
+```
+
+`bundle exec qd` runs every test.
+
 ## Writing tests
 
 Test files end in `.test.rb`. There's no helper to require: `config/quickdraw.rb` is loaded for you, if there is one.
