@@ -11,6 +11,8 @@
 - `qd mutate` also mutates the blocks given to calls directly in a class or module, such as a DSL's `visit Node do |node| … end`, making the call again with each change, and runs each change against only the tests that run the block.
 - `after_tests` defines a test that runs once the class's other tests have passed, in whichever workers, with what they `gather`ed.
 - Running and reporting each test costs less: 20,000 trivial tests on four workers take about a fifth less time.
+- While there are more files to load than workers, a file's quick tests run in fewer batches, so a run of many files takes about a tenth less time.
+- Quickdraw keeps its own code compiled in `~/.cache/quickdraw` (or `$XDG_CACHE_HOME`), so runs start about 25ms sooner. Not on CI, or with Rubies other than CRuby.
 
 ## [0.1.0] - 2023-02-19
 

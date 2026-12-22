@@ -51,7 +51,9 @@ class Quickdraw::CLI
 		if options[:watch]
 			watch(options)
 		else
-			exit(run(options).exit_status)
+			outcome = run(options)
+			Quickdraw::CodeCache.save
+			exit(outcome.exit_status)
 		end
 	end
 

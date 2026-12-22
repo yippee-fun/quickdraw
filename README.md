@@ -275,6 +275,8 @@ A Ractor can't use the test's assertions, since the test isn't shareable, so ret
 
 Quickdraw records each run in `.quickdraw/`, which belongs in `.gitignore`. That's how it orders slow files first, tunes the worker count, and knows what failed. `--no-history` turns it off.
 
+On CRuby, it also keeps its own code compiled in `~/.cache/quickdraw` (or `$XDG_CACHE_HOME/quickdraw`), so later runs in any project start sooner. That's never your code, it's not kept on CI, and it's safe to delete.
+
 - A test that fails is retried, first in the worker it failed in, then in a fresh worker, one that has loaded no other test files. If a retry passes, it's reported as flaky, and where it passed says what kind:
   - passing again in the same worker means it fails some of the time on its own, from timing, randomness or the network;
   - failing again there but passing in a fresh worker means it likely depends on a test that ran before it, which `qd bisect` can find.
