@@ -151,8 +151,13 @@ class Quickdraw::Leaks
 		@threads = Thread.list
 		@scheduler = Fiber.scheduler
 		@ractors = ractor_count
-		@env = ENV.to_h
-		ENVChanges.changed = false
+
+		# Copying a large ENV takes longer than the rest of this, and nearly no file changes it as it loads.
+		if @env.nil? || ENVChanges.changed
+			@env = ENV.to_h
+			ENVChanges.changed = false
+		end
+
 		# A test file can start processes as it loads, which aren't its tests' leaks.
 		@children = :unknown if ProcessStarts.started && @children == :none
 		ProcessStarts.started = false

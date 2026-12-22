@@ -122,4 +122,34 @@ class BatchingTest < Quickdraw::Test
 			assert_includes result.stdout, "FAILED: #{PASSING + 1} tests, #{PASSING} passed, 1 errored"
 		end
 	end
+
+	test "shares a file's slow tests between workers, though the run's other tests were quick", timeout: 60 do
+		quick = Array.new(8) { |number| ["quick_#{number}.test.rb", "class Quick#{number} < Quickdraw::Test\n#{"test { assert true }\n" * 50}end\n"] }.to_h
+		slow = <<~RUBY
+			class ZSlow < Quickdraw::Test
+				24.times { |number| test("sleeps \#{number}") { sleep 0.05; File.write("\#{__dir__}/workers", ENV.fetch("QUICKDRAW_WORKER"), mode: "a"); assert true } }
+			end
+		RUBY
+
+		project = project({ **quick, "z_slow.test.rb" => slow })
+		result = project.run("-p", "4", "--no-history", "--format", "agent")
+		workers = File.read(File.join(project.directory, "workers")).chars
+
+		assert_includes result.stdout, "PASSED: 424 tests, 424 passed"
+		assert_equal workers.size, 24
+		assert_operator workers.uniq.size, :>, 1
+		# A worker takes a quarter of the file at first, but gives most of it back.
+		assert_operator workers.tally.values.max, :<, 20
+	end
+
+	test "after_tests tests run once the results they wait for are reported, when nothing else is left", timeout: 30 do
+		result = project("after.test.rb" => <<~RUBY).run("-p", "1", "--no-history", "--format", "agent")
+			class After < Quickdraw::Test
+				3.times { |number| test("gathers \#{number}") { gather(number); assert true } }
+				after_tests("has them all") { |numbers| assert_equal numbers, [0, 1, 2] }
+			end
+		RUBY
+
+		assert_includes result.stdout, "PASSED: 4 tests, 4 passed"
+	end
 end
